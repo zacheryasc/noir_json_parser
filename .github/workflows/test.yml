@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - ci/consumer-proof-trial
   pull_request:
 
 env:
