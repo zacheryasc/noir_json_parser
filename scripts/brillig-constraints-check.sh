@@ -20,15 +20,23 @@
 # `nargo check` output for `^bug:` therefore cannot fail, which is worse than no job --
 # it is a green tick that means nothing.
 #
-# So this script does two things:
-#
-#   1. compiles a real bin consumer, checks for `bug:` and runs it with its Prover.toml
-#   2. compiles the SAME consumer against a copy of the library with the canary applied,
-#      and fails if the lint does NOT fire
+#   1. Compile each consumer, check for `bug:` and execute every fixture.
+#      With --prove, prove and verify each witness with that consumer's key.
+#   2. Compile the canary against a temporary library copy and require the lint to fire.
 #
 # Step 2 is the one that keeps step 1 honest. Without it, a future toolchain that quietly
 # drops the lint would turn this job green forever.
-set -uo pipefail
+set -euo pipefail
+
+prove=false
+if [[ $# == 1 && $1 == --prove ]]; then
+  prove=true
+  BB=${BB:-bb}
+  command -v "$BB" >/dev/null || { echo "bb not found (set BB=/path/to/bb)" >&2; exit 1; }
+elif [[ $# != 0 ]]; then
+  echo "Usage: $0 [--prove]" >&2
+  exit 2
+fi
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC="$ROOT/scripts/brillig-check"
@@ -37,10 +45,9 @@ trap 'rm -rf "$WORK"; git -C "$ROOT" worktree prune' EXIT
 
 # A package under the library's own directory is not resolvable as a separate crate, so
 # the consumer is materialised outside it, pointing back by path.
-make_pkg() {   # <dir> <library-path> <main.nr> <Prover.toml>
+make_pkg() {   # <dir> <library-path> <main.nr>
   mkdir -p "$1/src"
   cp "$3" "$1/src/main.nr"
-  cp "$4" "$1/Prover.toml"
   cat > "$1/Nargo.toml" <<EOF
 [package]
 name = "consumer"
@@ -53,26 +60,42 @@ json_parser = { path = "$2" }
 EOF
 }
 
-status=0
+# --- 1: compile once per consumer; vary only the inputs between cases -------------
+run_consumer() (
+  local src=$1 name=${1##*/} fixture
+  echo "== consumer: $name"
+  make_pkg "$WORK/consumers/$name" "$ROOT" "$src/main.nr"
+  cd "$WORK/consumers/$name"
+  if ! nargo compile --force >compile.log 2>&1 || grep -q '^bug:' compile.log; then
+    cat compile.log >&2
+    exit 1
+  fi
 
-# --- 1: the real library must be clean -------------------------------------------
-echo "== the library, compiled as a consumer would compile it"
-make_pkg "$WORK/real" "$ROOT" "$SRC/main.nr" "$SRC/Prover.toml"
-( cd "$WORK/real" && nargo compile --force ) >"$WORK/real.log" 2>&1
-if ! [ -f "$WORK/real/target/consumer.json" ]; then
-  echo "   FAIL: the consumer did not compile at all -- the check proves nothing"
-  sed -n '1,20p' "$WORK/real.log" | sed 's/^/     /'
-  status=1
-elif grep -qE '^bug:' "$WORK/real.log"; then
-  echo "   FAIL: missing Brillig constraint"
-  grep -A6 '^bug:' "$WORK/real.log" | sed 's/^/     /'
-  status=1
-elif ! ( cd "$WORK/real" && nargo execute ); then
-  echo "   FAIL: the consumer could not execute with its Prover.toml"
-  status=1
-else
-  echo "   clean"
-fi
+  if $prove; then
+    "$BB" write_vk -b target/consumer.json -o target
+  fi
+  for fixture in "$src"/*.toml; do
+    [[ -f "$fixture" ]] || { echo "$name: no TOML fixtures" >&2; exit 1; }
+    echo "== $name/${fixture##*/}"
+    # Without a return entry, Nargo accepts any result.
+    python3 - "$fixture" <<'PY'
+import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    if "return" not in tomllib.load(f):
+        sys.exit(f"{sys.argv[1]}: missing expected return")
+PY
+    cp "$fixture" Prover.toml
+    nargo execute
+    if $prove; then
+      "$BB" prove -b target/consumer.json -w target/consumer.gz -k target/vk -o target
+      "$BB" verify -k target/vk -p target/proof -i target/public_inputs
+    fi
+  done
+)
+
+for consumer in "$ROOT"/scripts/consumers/*/; do
+  run_consumer "${consumer%/}"
+done
 
 # --- 2: and the check must still be capable of failing ----------------------------
 echo "== canary: an uncovered call the lint is required to catch"
@@ -86,10 +109,12 @@ for path, old, new in [(spec["apply_to"], spec["old"], spec["new"])] + list(spec
         raise SystemExit("canary does not apply to " + path)
     open(path, "w").write(s.replace(old, new, 1))
 PY
-) || { echo "   FAIL: could not apply the canary"; status=1; }
+)
 
-make_pkg "$WORK/canary" "$WORK/canary-lib" "$SRC/canary_main.nr" "$SRC/canary_Prover.toml"
-( cd "$WORK/canary" && nargo compile --force ) >"$WORK/canary.log" 2>&1
+make_pkg "$WORK/canary" "$WORK/canary-lib" "$SRC/canary_main.nr"
+cp "$SRC/canary_Prover.toml" "$WORK/canary/Prover.toml"
+# The diagnostic, not the compiler's exit code, is the expected result here.
+( cd "$WORK/canary" && nargo compile --force ) >"$WORK/canary.log" 2>&1 || true
 if grep -qE '^bug:' "$WORK/canary.log"; then
   echo "   caught, as required"
 else
@@ -97,7 +122,5 @@ else
   echo "         This check is no longer evidence of anything. Do not trust step 1"
   echo "         until this is understood -- the toolchain may have dropped the lint."
   sed -n '1,20p' "$WORK/canary.log" | sed 's/^/     /'
-  status=1
+  exit 1
 fi
-
-exit $status

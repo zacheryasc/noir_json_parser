@@ -231,6 +231,17 @@ nargo check               # must be clean of `bug:` diagnostics
 nargo test test_make      # the committed tables match their generators
 ```
 
+`./scripts/brillig-constraints-check.sh` runs standalone consumers against the
+local library (Python 3.11+). CI adds `--prove` to prove and verify each case
+with `bb` 6.1.0 (on `PATH` or set `BB=/path/to/bb`). The compiler canary stays
+compile-only.
+
+To exercise another input, add a named `.toml` file beside a consumer's `main.nr`
+in `scripts/consumers/`. Include the expected public `return`; Nargo checks it
+before proving. All cases in a directory share the same circuit and verification
+key. For a different circuit, add a directory with its own `main.nr` and fixtures.
+Use synthetic records: the test output includes public results.
+
 `src/json_tables.nr` is generated. Never hand-edit it — change the sub-tables in
 `src/_table_generation/` and regenerate:
 

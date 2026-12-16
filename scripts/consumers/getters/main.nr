@@ -7,7 +7,7 @@
 //
 // Exercises the parse, the key map, the sort, and one getter of each kind, since the
 // lint is per-call-site and only sees the sites a compilation reaches.
-fn main(text: [u8; 256], key: [u8; 6]) -> pub u64 {
+fn main(text: [u8; 256], key: [u8; 6]) -> pub [u64; 6] {
     let json: json_parser::JSONGeneric<256, 12, 64, 33, 2> =
         json_parser::JSONGeneric::parse_json(text);
     json.assert_no_duplicate_keys();
@@ -20,5 +20,16 @@ fn main(text: [u8; 256], key: [u8; 6]) -> pub u64 {
     let arr = json.get_array_unchecked("list".as_bytes());
     let first: json_parser::JSONValue<31> = arr.get_value_from_array_unchecked(0);
 
-    n + s.len() as u64 + lit.to_bool() as u64 + v.value.len() as u64 + first.value.len() as u64
+    // The fixture's user is an unescaped three-byte string. Check both access paths.
+    assert(v.is_string() & (s.len() == 3));
+    assert_eq(s, v.value);
+    assert(first.is_number() & (first.value.len() == 1));
+    [
+        n,
+        lit.to_bool() as u64,
+        s.get(0) as u64,
+        s.get(1) as u64,
+        s.get(2) as u64,
+        first.value.get(0) as u64,
+    ]
 }

@@ -35,7 +35,7 @@ jobs:
         run: nargo test
 
   soundness:
-    name: No missing Brillig constraints
+    name: Consumer proofs and Brillig constraint coverage
     runs-on: ubuntu-latest
     steps:
       - name: Checkout sources
@@ -56,8 +56,17 @@ jobs:
       # compiles a real bin consumer instead, and then re-compiles it against a copy of
       # the library carrying a deliberately uncovered call -- if the lint fails to catch
       # that, the job fails, because a check that cannot fail is worse than no check.
-      - name: Brillig constraint coverage
-        run: ./scripts/brillig-constraints-check.sh
+      - name: Install Barretenberg 6.1.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL https://github.com/AztecProtocol/aztec-packages/releases/download/v6.1.0/barretenberg-amd64-linux.tar.gz -o bb.tar.gz
+          echo '6146d8a9fbe15f6b200397bddd29dde4dc154ae9736be7a4040fb0783ada5ceb  bb.tar.gz' | sha256sum -c -
+          tar -xzf bb.tar.gz bb
+
+      - name: Check Brillig constraints and verify consumer proofs
+        env:
+          BB: ${{ runner.temp }}/bb
+        run: ./scripts/brillig-constraints-check.sh --prove
 
   tables:
     name: Lookup tables reproduce from their generators
